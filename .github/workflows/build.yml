@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.lock.outputs.build }}
-      rev: ${{ steps.lock.outputs.rev }}
+      version: ${{ steps.lock.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: nixbuild/nix-quick-install-action@v36
@@ -42,9 +42,14 @@ jobs:
           FORCE: ${{ github.event_name == 'pull_request' || inputs.rebuild }}
         run: |
           set -euo pipefail
-          # a flake in a git checkout does not see an ignored file
-          nix flake lock path:.
+          # the newest version tag, or main while nib has none. a tag with a suffix,
+          # such as v1.0.0-rc.1, is not a release
+          tag=$(git ls-remote --tags --refs --sort=-version:refname https://github.com/manic-systems/nib |
+            sed -nE 's,^.*refs/tags/(v?[0-9]+\.[0-9]+\.[0-9]+)$,\1,p' | sed -n 1p)
+          # path:, because a flake in a git checkout does not see an ignored file
+          nix flake lock path:. --override-input nib "github:manic-systems/nib/${tag:-main}"
           rev=$(jq -er .nodes.nib.locked.rev flake.lock)
+          version=${tag:-${rev:0:7}}
           build=true
           if [[ "$FORCE" != true && -n $(git ls-remote origin refs/heads/cached) ]]; then
             git fetch --quiet --depth 1 origin cached
@@ -53,8 +58,8 @@ jobs:
               build=false
             fi
           fi
-          echo "nib $rev, build: $build"
-          printf 'build=%s\nrev=%s\n' "$build" "$rev" >> "$GITHUB_OUTPUT"
+          echo "nib $version ($rev), build: $build"
+          printf 'build=%s\nversion=%s\n' "$build" "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: lock
@@ -135,7 +140,7 @@ jobs:
           name: lock
       - name: Commit the lock to cached
         env:
-          REV: ${{ needs.resolve.outputs.rev }}
+          VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -148,5 +153,5 @@ jobs:
           tree=$(printf '100644 blob %s\t%s\n' \
             "$(git hash-object -w flake.lock)" flake.lock \
             "$(git rev-parse HEAD:flake.nix)" flake.nix | git mktree)
-          commit=$(git commit-tree "$tree" "${parent[@]}" -m "chore: build nib ${REV:0:7}")
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "chore: build nib $VERSION")
           git push origin "$commit:refs/heads/cached"
