@@ -1,0 +1,152 @@
+name: build
+
+on:
+  schedule:
+    # 22:17 in Brazil, two hours before the nix fleet looks for updates
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build and publish even if nib has not moved
+        type: boolean
+        default: false
+  pull_request:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CACHE_URL: https://cache.r3dlust.com
+
+jobs:
+  resolve:
+    name: resolve
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.lock.outputs.build }}
+      rev: ${{ steps.lock.outputs.rev }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: nixbuild/nix-quick-install-action@v36
+      - name: Lint
+        run: |
+          shellcheck .github/scripts/publish-cache
+          nix run --inputs-from github:manic-systems/nib nixpkgs#actionlint
+      - name: Lock the newest nib
+        id: lock
+        env:
+          FORCE: ${{ github.event_name == 'pull_request' || inputs.rebuild }}
+        run: |
+          set -euo pipefail
+          # a flake in a git checkout does not see an ignored file
+          nix flake lock path:.
+          rev=$(jq -er .nodes.nib.locked.rev flake.lock)
+          build=true
+          if [[ "$FORCE" != true && -n $(git ls-remote origin refs/heads/cached) ]]; then
+            git fetch --quiet --depth 1 origin cached
+            if git show FETCH_HEAD:flake.lock | cmp --quiet - flake.lock &&
+              git diff --quiet FETCH_HEAD -- flake.nix; then
+              build=false
+            fi
+          fi
+          echo "nib $rev, build: $build"
+          printf 'build=%s\nrev=%s\n' "$build" "$rev" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lock
+          path: flake.lock
+
+  build:
+    name: build ${{ matrix.system }}
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-darwin
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: lock
+      - uses: nixbuild/nix-quick-install-action@v36
+      - name: Configure the cache
+        id: cache
+        if: github.event_name != 'pull_request'
+        uses: Mic92/niks3-action@v1
+        with:
+          server-url: ${{ env.CACHE_URL }}
+          substituter: ${{ env.CACHE_URL }}
+          # the action would push every path the job builds
+          skip-push: true
+      - name: Check upload authorization before building
+        if: github.event_name != 'pull_request'
+        env:
+          NIKS3_BIN: ${{ steps.cache.outputs.binary-dir }}/niks3
+          NIKS3_AUTH_TOKEN_SCRIPT: ${{ steps.cache.outputs.auth-token-script }}
+        run: |
+          "$NIKS3_BIN" pins list --server-url "$CACHE_URL" \
+            --auth-token-script "$NIKS3_AUTH_TOKEN_SCRIPT" --json > /dev/null
+      - name: Build nib
+        run: |
+          nix build path:.#default --print-build-logs --out-link result-nib
+          ./result-nib/bin/nib --version
+      - name: Build the Zed extension
+        if: matrix.system == 'x86_64-linux'
+        run: nix build path:.#zed-extension --print-build-logs --out-link result-zed-extension
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          NIKS3_BIN: ${{ steps.cache.outputs.binary-dir }}/niks3
+          NIKS3_AUTH_TOKEN_SCRIPT: ${{ steps.cache.outputs.auth-token-script }}
+          NIKS3_SERVER_URL: ${{ env.CACHE_URL }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          .github/scripts/publish-cache "nib-$SYSTEM" "$(readlink result-nib)"
+          if [[ -L result-zed-extension ]]; then
+            .github/scripts/publish-cache nib-zed-extension "$(readlink result-zed-extension)"
+          fi
+
+  # `cached` holds flake.nix and the lock the builds were made from. It moves
+  # only once every build is published, so whoever follows it finds them all.
+  cached:
+    name: move cached
+    needs: [resolve, build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: lock
+      - name: Commit the lock to cached
+        env:
+          REV: ${{ needs.resolve.outputs.rev }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          parent=()
+          if [[ -n $(git ls-remote origin refs/heads/cached) ]]; then
+            git fetch --quiet --depth 1 origin cached
+            parent=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          tree=$(printf '100644 blob %s\t%s\n' \
+            "$(git hash-object -w flake.lock)" flake.lock \
+            "$(git rev-parse HEAD:flake.nix)" flake.nix | git mktree)
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "chore: build nib ${REV:0:7}")
+          git push origin "$commit:refs/heads/cached"

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Uploads a store path with its closure and points <pin> at it. The cache deletes
+# what no pin holds, so the last 14 builds also keep a numbered pin each.
+set -euo pipefail
+
+if [[ $# -ne 2 ]]; then
+  printf 'usage: %s <pin> <store-path>\n' "$0" >&2
+  exit 64
+fi
+
+: "${NIKS3_BIN:?missing niks3 binary}"
+: "${NIKS3_AUTH_TOKEN_SCRIPT:?missing OIDC token command}"
+: "${NIKS3_SERVER_URL:?missing cache URL}"
+
+pin=$1
+store_path=$2
+auth=(--server-url "$NIKS3_SERVER_URL" --auth-token-script "$NIKS3_AUTH_TOKEN_SCRIPT")
+
+# the pin that already holds this path, else a free one, else the oldest
+pins=$("$NIKS3_BIN" pins list "${auth[@]}" --json)
+revision_pin=$(jq -er --arg pin "$pin" --arg path "$store_path" '
+  [range(1; 15) | "\($pin).revision-\(.)"] as $slots
+  | ((. // []) | map(select(.name as $name | $slots | index($name)))) as $revisions
+  | ($revisions | map(select(.store_path == $path)) | first | .name)
+    // ($slots - ($revisions | map(.name)) | first)
+    // ($revisions | min_by(.updated_at) | .name)
+' <<< "$pins")
+
+"$NIKS3_BIN" push "${auth[@]}" --max-concurrent-uploads 2 --pin "$revision_pin" "$store_path"
+"$NIKS3_BIN" pins create "${auth[@]}" "$pin" "$store_path"
+nix path-info --refresh --store "$NIKS3_SERVER_URL" "$store_path"
