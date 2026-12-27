@@ -2,8 +2,8 @@
 
 [nib](https://github.com/manic-systems/nib), compiled on github so my machines don't have to.
 
-nib is a language server and linter for nix, written in rust. it has no
-releases, and its own cache, `cache.manic.systems`, holds no build for macs.
+nib is a language server and linter for nix, written in rust. its own cache,
+`cache.manic.systems`, holds no build for macs.
 this repository builds it every night and puts the result in
 `cache.r3dlust.com`, where my machines already look.
 
@@ -12,9 +12,10 @@ it isn't part of nib and changes nothing in it. bugs in nib belong
 
 ## how it works
 
-every night at 22:17 (brt) `.github/workflows/build.yml` asks for the newest
-commit on nib's `main`. if it's the one `cached` already holds, the run ends
-there. otherwise it:
+every night at 22:17 (brt) `.github/workflows/build.yml` looks for nib's newest
+release, which is its highest `x.y.z` tag, with or without a `v`. while nib has
+none, it takes the newest commit on `main` instead. if `cached` already holds
+that commit, the run ends there. otherwise it:
 
 1. locks that commit, once, for every build of the run.
 2. builds nib for `aarch64-darwin` and `x86_64-linux`, tests included, and nib's
