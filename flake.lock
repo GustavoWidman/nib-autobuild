@@ -28,11 +28,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1798684182,
-        "narHash": "sha256-+6BpC8kq2z7wsF7Irm2ayj+glJUi8Mkc5jI4VZ6Zqv0=",
+        "lastModified": 1798752157,
+        "narHash": "sha256-sGDnkh/JjAXDIOkSdQntqQguYUyWejXZvtviqskubug=",
         "owner": "manic-systems",
         "repo": "nib",
-        "rev": "2ac5daefea27ab31eb235512003aceea89569120",
+        "rev": "ff9ea4b36355346de9dcb79230b1b3e6d4da8e7f",
         "type": "github"
       },
       "original": {
